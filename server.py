@@ -1,13 +1,20 @@
+import os
+import logging
+import numpy as np
+import onnxruntime as ort
 from fastapi import FastAPI
 from pydantic import BaseModel
-import onnxruntime as ort
-import numpy as np
 from typing import List
+
+# === Setup logging ===
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger(__name__)
 
 app = FastAPI()
 
-# === Load ONNX model ===
-session = ort.InferenceSession("model.onnx")
+# === Load ONNX model dengan path aman ===
+model_path = os.path.join(os.path.dirname(__file__), "model.onnx")
+session = ort.InferenceSession(model_path)
 
 class Features(BaseModel):
     data: List[float]
@@ -15,33 +22,32 @@ class Features(BaseModel):
 @app.post("/predict")
 def predict(features: Features):
     try:
-        # --- cek shape input model ---
+        # --- cek input model ---
         inp = session.get_inputs()[0]
         input_name = inp.name
         input_shape = inp.shape
-        print(f"[Model] Input name: {input_name}, shape: {input_shape}")
+        logger.info(f"[Model] Input name: {input_name}, shape: {input_shape}")
 
         # --- hitung jumlah data yang dibutuhkan ---
         dims = [d if isinstance(d, int) and d > 0 else 1 for d in input_shape]
         required_len = int(np.prod(dims[1:])) if len(dims) > 1 else int(np.prod(dims))
 
         if len(features.data) != required_len:
-            print(f"[Error] Expected {required_len} values, got {len(features.data)}")
-            # fallback: balas prediksi default supaya EA tidak error
-            return {"prediction": [0.0, 0.0]}
+            logger.error(f"[Error] Expected {required_len} values, got {len(features.data)}")
+            return {"prediction": [0.0, 0.0]}  # fallback
 
         # --- reshape sesuai model ---
         arr = np.array(features.data, dtype=np.float32).reshape(*dims)
-        print(f"[Request] reshaped to: {arr.shape}")
+        logger.info(f"[Request] reshaped to: {arr.shape}")
 
         # --- run inference ---
         inputs = {input_name: arr}
         outputs = session.run(None, inputs)
 
         out = np.squeeze(outputs[0])
-        print(f"[Output] {out}, shape: {out.shape}")
+        logger.info(f"[Output] {out}, shape: {out.shape}")
 
-        # --- ambil dua skor ---
+        # --- ambil skor ---
         if out.size >= 2:
             buy_score = float(out.flat[0])
             sell_score = float(out.flat[1])
@@ -52,10 +58,14 @@ def predict(features: Features):
             buy_score, sell_score = 0.0, 0.0
 
         resp = {"prediction": [buy_score, sell_score]}
-        print(f"[Response] {resp}")
+        logger.info(f"[Response] {resp}")
         return resp
 
     except Exception as e:
-        print(f"[Error] Prediction failed: {str(e)}")
-        # fallback supaya EA tetap bisa parsing
-        return {"prediction": [0.0, 0.0]}
+        logger.exception(f"[Error] Prediction failed: {str(e)}")
+        return {"prediction": [0.0, 0.0]}  # fallback
+
+# === Untuk tes lokal ===
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)
